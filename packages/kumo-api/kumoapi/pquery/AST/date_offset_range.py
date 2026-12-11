@@ -84,54 +84,49 @@ class DateOffsetRange:
     ) -> Tuple['DateOffsetRange', 'DateOffsetRange']:
         r"""Returns a pair of `DateOffsetRange`s where start and end use the
         same time unit. Note that this may result in inconsistencies if
-        combining months to days."""
+        combining months to days.
+
+        The inputs are never modified: they are usually the
+        ``aggr_time_range`` of aggregations in a query, and converting them
+        in place would silently change the query, e.g. turn a one-month
+        window into a 30-day one."""
         if offset1.unit == offset2.unit:
             return (offset1, offset2)
 
-        def months_to_days(unit: TimeUnit, value: int) -> Tuple[TimeUnit, int]:
-            if unit != TimeUnit.MONTHS:
-                return unit, value
-            logger.warning(
-                'Turning a month time unit to days. This may result in '
-                'inconsistent results for months that are not 30 days long. '
-                'To avoid this, do not combine different time units in the '
-                'same query.')
-            return TimeUnit.DAYS, 30 * value
-
-        def days_to_hours(unit: TimeUnit, value: int) -> Tuple[TimeUnit, int]:
-            if unit != TimeUnit.DAYS:
-                return unit, value
-            return TimeUnit.HOURS, 24 * value
-
-        def hours_to_minutes(unit: TimeUnit,
-                             value: int) -> Tuple[TimeUnit, int]:
-            if unit != TimeUnit.HOURS:
-                return unit, value
-            return TimeUnit.MINUTES, 60 * value
-
-        for offset in [offset1, offset2]:
+        # (coarser unit, finer unit, finer units per coarser unit)
+        steps = (
+            (TimeUnit.MONTHS, TimeUnit.DAYS, 30),
+            (TimeUnit.DAYS, TimeUnit.HOURS, 24),
+            (TimeUnit.HOURS, TimeUnit.MINUTES, 60),
+        )
+        units = []
+        bounds = []
+        for offset in (offset1, offset2):
             assert isinstance(offset.unit, TimeUnit)
-            if offset.start is not None:
-                _, offset.start = months_to_days(offset.unit, offset.start)
-            offset.unit, offset.end = months_to_days(offset.unit, offset.end)
+            units.append(offset.unit)
+            bounds.append((offset.start, offset.end))
 
-        if offset1.unit == offset2.unit:
-            return (offset1, offset2)
-        for offset in [offset1, offset2]:
-            assert isinstance(offset.unit, TimeUnit)
-            if offset.start is not None:
-                _, offset.start = days_to_hours(offset.unit, offset.start)
-            offset.unit, offset.end = days_to_hours(offset.unit, offset.end)
+        for coarse, fine, factor in steps:
+            if units[0] == units[1]:
+                break
+            if coarse == TimeUnit.MONTHS and coarse in units:
+                logger.warning(
+                    'Turning a month time unit to days. This may result in '
+                    'inconsistent results for months that are not 30 days '
+                    'long. To avoid this, do not combine different time '
+                    'units in the same query.')
+            for i in range(2):
+                if units[i] != coarse:
+                    continue
+                start, end = bounds[i]
+                bounds[i] = (None if start is None else start * factor,
+                             end * factor)
+                units[i] = fine
 
-        if offset1.unit == offset2.unit:
-            return (offset1, offset2)
-        for offset in [offset1, offset2]:
-            assert isinstance(offset.unit, TimeUnit)
-            if offset.start is not None:
-                _, offset.start = hours_to_minutes(offset.unit, offset.start)
-            offset.unit, offset.end = hours_to_minutes(offset.unit, offset.end)
-
-        return offset1, offset2
+        return (
+            DateOffsetRange(bounds[0][0], bounds[0][1], units[0]),
+            DateOffsetRange(bounds[1][0], bounds[1][1], units[1]),
+        )
 
     @staticmethod
     def date_offset_repr(date_offset: pd.DateOffset) -> str:

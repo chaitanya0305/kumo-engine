@@ -208,3 +208,21 @@ def test_issue_27576_large_offset_handling():
     result2 = DateOffsetRange.date_offset_gt(pd.DateOffset(years=150),
                                              pd.DateOffset(years=100))
     assert result1 == result2
+
+
+@pytest.mark.parametrize('left,right', [
+    (DateOffsetRange(0, 1, 'months'), DateOffsetRange(0, 7, 'days')),
+    (DateOffsetRange(-2, 0, 'days'), DateOffsetRange(None, 6, 'hours')),
+    (DateOffsetRange(0, 1, 'months'), DateOffsetRange(-30, 0, 'minutes')),
+])
+def test_merge_does_not_modify_inputs(left, right):
+    left_before = (left.start, left.end, left.unit)
+    right_before = (right.start, right.end, right.unit)
+
+    merged = DateOffsetRange.merge_ranges(left, right)
+    converted = DateOffsetRange.move_to_same_unit(left, right)
+
+    assert (left.start, left.end, left.unit) == left_before
+    assert (right.start, right.end, right.unit) == right_before
+    assert converted[0].unit == converted[1].unit == merged.unit
+    assert merged == DateOffsetRange.merge_ranges(right, left)

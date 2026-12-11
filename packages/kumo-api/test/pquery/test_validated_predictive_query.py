@@ -169,3 +169,38 @@ def test_to_autoregressive_query():
     )
     assert query.to_autoregressive_query().to_string() == (
         "PREDICT SUM(LOAN.AMOUNT, 0, 7, days) FOR EACH USER.USER_ID")
+
+
+def test_combined_date_offset_range_keeps_query_windows():
+    def window(column, start, end, unit):
+        return Condition(
+            target=Aggregation(
+                target=Column(fqn=column),
+                aggr=AggregationType.SUM,
+                aggr_time_range=DateOffsetRange(start, end, unit),
+                time_col='ORDERS.DATE',
+            ),
+            op='>',
+            value=Constant(value='0', dtype_maybe=Dtype.int),
+        )
+
+    query = ValidatedPredictiveQuery(
+        entity_ast=Column(fqn='USER.USER_ID'),
+        target_ast=LogicalOperation(
+            left=window('ORDERS.PRICE', 0, 1, TimeUnit.MONTHS),
+            bool_op=BoolOp.AND,
+            right=window('ORDERS.QTY', 0, 7, TimeUnit.DAYS),
+        ),
+        for_each='FOR EACH',
+    )
+    before = query.to_string()
+
+    combined = query.get_combined_date_offset_range()
+    assert combined == DateOffsetRange(0, 30, TimeUnit.DAYS)
+    query.target_ast.non_inf_date_offset_range()
+
+    # Combining the windows must not rewrite the month window as 30 days.
+    month, week = query.get_all_target_aggregations()
+    assert month.aggr_time_range == DateOffsetRange(0, 1, TimeUnit.MONTHS)
+    assert week.aggr_time_range == DateOffsetRange(0, 7, TimeUnit.DAYS)
+    assert query.to_string() == before
