@@ -836,6 +836,72 @@ def test_compiler_or_target():
     assert len(lop["operands"]) == 2
 
 
+
+@pytest.mark.parametrize("op,expected", [(RelOp.EQ, "is_null"),
+                                         (RelOp.NEQ, "is_not_null")])
+def test_compiler_row_filter_null_check(op, expected):
+    # PREDICT COUNT(transactions.transaction_id
+    #               WHERE transactions.status IS [NOT] NULL, 0, 7)
+    target_ast = Aggregation(
+        target=Filter(
+            target=Column(fqn="transactions.transaction_id"),
+            condition=Condition(
+                target=Column(fqn="transactions.status"),
+                op=op,
+                value=Constant.from_value(None),
+            ),
+        ),
+        aggr=AggregationType.COUNT,
+        aggr_time_range=DateOffsetRange(start=0, end=7, unit="days"),
+    )
+    target_ast.target.target = Join(
+        rhs_target=Column(fqn="transactions.transaction_id"),
+        lhs_key="users.user_id",
+        rhs_key="transactions.user_id",
+    )
+    query = ValidatedPredictiveQuery(
+        entity_ast=Column(fqn="users.user_id"),
+        target_ast=target_ast,
+    )
+
+    plan = json.loads(DiskGraphPlanCompiler().compile(
+        query=query, timestamps=[1700000000], task_type="regression",
+        target_stype="numerical", input_timestamp_unit=TimeUnit.Seconds))
+
+    row_filter = plan["stages"][0]["ops"][0]["aggregate"]["row_filter"]
+    assert row_filter["compare"]["lhs"]["column"] == "status"
+    assert row_filter["compare"]["op"] == expected
+
+
+@pytest.mark.parametrize("op,expected", [(RelOp.EQ, "is_null"),
+                                         (RelOp.NEQ, "is_not_null")])
+def test_compiler_target_null_check(op, expected):
+    # PREDICT LAST(transactions.status, 0, 7) IS [NOT] NULL
+    aggregation = Aggregation(
+        target=Column(fqn="transactions.status"),
+        aggr=AggregationType.LAST,
+        aggr_time_range=DateOffsetRange(start=0, end=7, unit="days"),
+    )
+    aggregation.target = Join(
+        rhs_target=Column(fqn="transactions.status"),
+        lhs_key="users.user_id",
+        rhs_key="transactions.user_id",
+    )
+    query = ValidatedPredictiveQuery(
+        entity_ast=Column(fqn="users.user_id"),
+        target_ast=Condition(target=aggregation, op=op,
+                             value=Constant.from_value(None)),
+    )
+
+    plan = json.loads(DiskGraphPlanCompiler().compile(
+        query=query, timestamps=[1700000000],
+        task_type="binary_classification", target_stype="categorical",
+        input_timestamp_unit=TimeUnit.Seconds))
+
+    compares = [op["compare"] for stage in plan["stages"]
+                for op in stage.get("ops", []) if "compare" in op]
+    assert [c["op"] for c in compares] == [expected]
+
 def test_compiler_static_node_prediction_is_null():
     target_ast = Aggregation(
         target=Column(fqn="transactions.amount"),

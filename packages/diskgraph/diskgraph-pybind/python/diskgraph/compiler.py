@@ -67,6 +67,16 @@ def _map_op(op: str) -> str:
         return 'in'
     return op
 
+def _constant_operands(op: str, value: Any) -> Tuple[str, Any]:
+    """The builder operands for comparing against a constant.
+
+    `IS NULL` / `IS NOT NULL` parse to `=` / `!=` NULL. The builder has no
+    NULL constant, so those become null checks with a placeholder value.
+    """
+    if value is None:
+        return ("is_null" if op in ("==", "eq") else "is_not_null"), 0
+    return op, value
+
 def _validate_lp_layout(name: str, value: Optional[str], allowed: set[str]) -> None:
     if value is None or value in allowed:
         return
@@ -429,7 +439,7 @@ class DiskGraphPlanCompiler:
                         ent_col = node.value.fqn.split('.')[1]
                         return RowFilter.compare_to_entity(col_name, op, ent_col)
                     else:
-                        val = node.get_typed_value()
+                        op, val = _constant_operands(op, node.get_typed_value())
                         return RowFilter.compare(col_name, op, val, self._timestamp_unit)
 
             path, leaf = self._extract_path(node.target, query, root_table=root_table)
@@ -444,10 +454,7 @@ class DiskGraphPlanCompiler:
                 else:
                     return RowFilter.compare_remote_to_entity(path, col_name, op, ent_col)
             else:
-                val = node.get_typed_value()
-                if val is None:
-                    op = "is_null" if op in ("==", "eq") else "is_not_null"
-                    val = 0
+                op, val = _constant_operands(op, node.get_typed_value())
                 if not path:
                     return RowFilter.compare(col_name, op, val, self._timestamp_unit)
                 else:
@@ -481,10 +488,7 @@ class DiskGraphPlanCompiler:
                     rhs_alias = self._traverse_target(node.value, query)
                     return StageFilter.compare_to_alias(alias, op, rhs_alias)
                 else:
-                    val = node.get_typed_value()
-                    if val is None:
-                        op = "is_null" if op in ("==", "eq") else "is_not_null"
-                        val = 0
+                    op, val = _constant_operands(op, node.get_typed_value())
                     return StageFilter.compare(alias, op, val, self._timestamp_unit)
 
             # LHS is a Join wrapping an aggregation (edge traversal in stage filter)
@@ -496,10 +500,7 @@ class DiskGraphPlanCompiler:
                     rhs_alias = self._traverse_target(node.value, query)
                     return StageFilter.compare_to_alias(alias, op, rhs_alias)
                 else:
-                    val = node.get_typed_value()
-                    if val is None:
-                        op = "is_null" if op in ("==", "eq") else "is_not_null"
-                        val = 0
+                    op, val = _constant_operands(op, node.get_typed_value())
                     return StageFilter.compare(alias, op, val, self._timestamp_unit)
 
             # Simple Column LHS in StageFilter — must emit a column-fetch
@@ -509,10 +510,7 @@ class DiskGraphPlanCompiler:
                 if isinstance(node.value, Column):
                     return StageFilter.compare_to_entity(alias, op, node.value.fqn.split('.')[1])
                 else:
-                    val = node.get_typed_value()
-                    if val is None:
-                        op = "is_null" if op in ("==", "eq") else "is_not_null"
-                        val = 0
+                    op, val = _constant_operands(op, node.get_typed_value())
                     return StageFilter.compare(alias, op, val, self._timestamp_unit)
 
         elif isinstance(node, LogicalOperation):
@@ -676,7 +674,8 @@ class DiskGraphPlanCompiler:
             alias = self._next_alias("cond")
             lhs_alias = self._traverse_target(node.target, query)
             op = _map_op(node.op.value if hasattr(node.op, 'value') else str(node.op))
-            self.builder.compare(alias, lhs_alias, op, node.get_typed_value())
+            op, val = _constant_operands(op, node.get_typed_value())
+            self.builder.compare(alias, lhs_alias, op, val)
             return alias
 
         elif isinstance(node, Join):
