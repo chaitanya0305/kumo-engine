@@ -127,13 +127,22 @@ class Condition(ASTNode):
 
         if str_op is None:
             raise ValueError(
-                'Condition must contain a % at the start ',
-                'end, or both ends of the value being compared when using '
-                'the LIKE operator')
+                'Condition must contain a % at the start, end, or both ends '
+                'of the value being compared when using the LIKE operator')
 
-        # Remove the '%' to get the original value
-        assert isinstance(self.value.value, str)
-        new_value = self.value.value.replace('%', '')
+        # Only leading and trailing '%' map onto a string operator. A '%'
+        # inside the pattern is a wildcard too, and dropping it would turn
+        # e.g. '%50% off%' into CONTAINS '50 off', which matches different
+        # rows, so reject such patterns instead of rewriting them.
+        if '%' in value.strip('%'):
+            raise ValueError(
+                f"LIKE pattern '{value}' has a '%' wildcard in the middle; "
+                "only a leading and/or trailing '%' is supported")
+
+        # Remove the '%' to get the original value, keeping the quotes.
+        raw = self.value.value
+        assert isinstance(raw, str)
+        new_value = raw[0] + raw[1:-1].strip('%') + raw[-1]
 
         # TODO: add support for not starts with, not ends with
         if negate:

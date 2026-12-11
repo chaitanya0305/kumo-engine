@@ -245,6 +245,29 @@ def test_string_op(parser: PQLParser, rel: str) -> None:
             f'FOR EACH (entity (column table.user)) whatif <EOF>)')
 
 
+@pytest.mark.parametrize('pattern,expected', [
+    ("'Text%'", "STARTS WITH 'Text'"),
+    ("'%Text'", "ENDS WITH 'Text'"),
+    ("'%%Text%'", "CONTAINS 'Text'"),
+])
+def test_like_rewrite(parser: PQLParser, pattern: str, expected: str) -> None:
+    query = parser.to_parsed_predictive_query(
+        f'PREDICT COUNT(orders.id WHERE orders.note LIKE {pattern}, 0, 7) '
+        'FOR EACH users.id')
+    assert f'WHERE orders.note {expected},' in query.to_string()
+
+
+@pytest.mark.parametrize('like', ['LIKE', 'NOT LIKE'])
+@pytest.mark.parametrize('pattern', ["'%50% off%'", "'a%b%'"])
+def test_like_interior_wildcard(parser: PQLParser, like: str,
+                                pattern: str) -> None:
+    # Must not be rewritten to e.g. CONTAINS '50 off'.
+    with pytest.raises(ValueError, match='in the middle'):
+        parser.to_parsed_predictive_query(
+            f'PREDICT COUNT(orders.id WHERE orders.note {like} {pattern}, '
+            '0, 7) FOR EACH users.id')
+
+
 @pytest.mark.parametrize('null', ['NULL', 'null'])
 @pytest.mark.parametrize('rel', ['IS', 'IS NOT', 'is', 'is not'])
 def test_null_op(parser: PQLParser, null: str, rel: str) -> None:

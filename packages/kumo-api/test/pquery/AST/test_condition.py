@@ -95,3 +95,22 @@ def test_like_serialization():
     assert cfg == "table.age CONTAINS \"Text\""
     cfg = to_json(condition)
     assert condition == from_json(cfg, Condition)
+
+
+@pytest.mark.parametrize('pattern', ['%50% off%', 'a%b%', '%a%b'])
+def test_like_rejects_interior_wildcard(pattern):
+    # Dropping the inner '%' would silently filter on a different string,
+    # e.g. '%50% off%' would become CONTAINS "50 off".
+    with pytest.raises(ValueError, match='in the middle'):
+        Condition(target=Column(fqn='table.name'), op='LIKE',
+                  value=Constant.from_value(pattern))
+    with pytest.raises(ValueError, match='in the middle'):
+        Condition(target=Column(fqn='table.name'), op='NOT LIKE',
+                  value=Constant.from_value(pattern))
+
+
+def test_like_strips_only_outer_wildcards():
+    condition = Condition(target=Column(fqn='table.name'), op='LIKE',
+                          value=Constant.from_value('%%Text%'))
+    assert condition.op == StrOp.CONTAINS
+    assert condition.get_typed_value() == 'Text'
